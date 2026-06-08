@@ -1,0 +1,56 @@
+export const MOCK_DOCTOR_PROFILE = {
+  name: "Dr. Usman Ahmed",
+  specialty: "Poultry Specialist",
+  location: "Gujranwala, Punjab",
+  rating: 4.9,
+  experience: "10+",
+  verified: true,
+  fee: 500,
+  walletBalance: 18500,
+  todayRevenue: 1000,
+  totalConsultations: 124,
+}
+
+export const MOCK_DOCTOR_CONSULTATIONS = [
+  {
+    id: "mock-pending-1",
+    title: "coughing chicks",
+    symptoms: "Requested doctor: Dr. Usman Ahmed\n\ncoughing chicks",
+    status: "pending",
+    bird_type: "broiler",
+    total_birds: 5000,
+    created_at: "2026-06-04T21:26:00.000Z",
+    farmer: { id: "farmer-1", full_name: "Malik Ahmed" },
+    farm_name: "Al-Noor Poultry Farm",
+    location: "Gujranwala, Punjab",
+    urgent: false,
+  },
+  {
+    id: "mock-pending-2",
+    title: "Watery Green Droppings",
+    symptoms:
+      "Birds show low feed consumption and some are lethargic with watery greenish feces.",
+    status: "pending",
+    bird_type: "broiler",
+    total_birds: 5000,
+    created_at: "2026-06-04T11:26:00.000Z",
+    farmer: { id: "farmer-2", full_name: "Malik Ahmed" },
+    farm_name: "Al-Noor Poultry Farm",
+    location: "Gujranwala, Punjab",
+    urgent: true,
+  },
+  {
+    id: "mock-active-1",
+    title: "Watery Green Droppings",
+    symptoms:
+      "Birds show low feed consumption and some are lethargic with watery greenish feces.",
+    status: "replied",
+    bird_type: "broiler",
+    total_birds: 5000,
+    created_at: "2026-06-04T11:26:00.000Z",
+    farmer: { id: "farmer-2", full_name: "Malik Ahmed" },
+    farm_name: "Al-Noor Poultry Farm",
+    location: "Gujranwala, Punjab",
+    urgent: false,
+  },
+]
