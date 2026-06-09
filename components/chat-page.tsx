@@ -9,6 +9,8 @@ import {
   getSpeechRecognitionLang,
   getSpeechRecognitionFallbacks,
   getSpeechRecognitionConstructor,
+  getMicrophoneBlockedMessage,
+  requestMicrophoneAccess,
   getTtsLanguage,
   speakText,
   stopAllSpeech,
@@ -296,7 +298,7 @@ export function ChatPage({
     setIsListening(false)
   }, [])
 
-  const startListening = useCallback(() => {
+  const startListening = useCallback(async () => {
     if (isLoadingRef.current) {
       setVoiceError("Please wait for the current reply to finish.")
       return
@@ -305,6 +307,12 @@ export function ChatPage({
     setVoiceError(null)
     setPunjabiVoiceWarning(false)
     stopSpeaking()
+
+    const mic = await requestMicrophoneAccess()
+    if (!mic.granted) {
+      setVoiceError(getMicrophoneBlockedMessage())
+      return
+    }
 
     const SpeechRecognition = getSpeechRecognitionConstructor()
     if (!SpeechRecognition) {
@@ -353,9 +361,7 @@ export function ChatPage({
         setIsListening(false)
         if (event.error === "aborted") return
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          setVoiceError(
-            "Microphone is blocked. Please allow microphone permission in browser settings.",
-          )
+          setVoiceError(getMicrophoneBlockedMessage())
         } else if (event.error === "no-speech") {
           setVoiceError("No speech detected. Please try again.")
         } else if (language === "ur") {
@@ -386,9 +392,7 @@ export function ChatPage({
       recognitionRef.current = recognition
       recognition.start()
     } catch {
-      setVoiceError(
-        "Microphone is blocked. Please allow microphone permission in browser settings.",
-      )
+      setVoiceError(getMicrophoneBlockedMessage())
     }
   }, [sendMessage, stopSpeaking])
 

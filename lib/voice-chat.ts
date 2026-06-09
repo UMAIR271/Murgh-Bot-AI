@@ -381,6 +381,41 @@ export function getTtsLanguage(selected: ChatLanguage, replyText: string): ChatL
   return selected
 }
 
+export function isSafariBrowser(): boolean {
+  if (typeof navigator === "undefined") return false
+  const ua = navigator.userAgent
+  return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS/i.test(ua)
+}
+
+/** Safari requires mic permission from a user tap — call this before speech recognition. */
+export async function requestMicrophoneAccess(): Promise<{
+  granted: boolean
+  error?: "denied" | "unavailable" | "unsupported"
+}> {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    return { granted: false, error: "unsupported" }
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    stream.getTracks().forEach((track) => track.stop())
+    return { granted: true }
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : ""
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return { granted: false, error: "denied" }
+    }
+    return { granted: false, error: "unavailable" }
+  }
+}
+
+export function getMicrophoneBlockedMessage(): string {
+  if (isSafariBrowser()) {
+    return "Safari blocked the microphone. Tap the AA icon in the address bar → Website Settings → Microphone → Allow, then tap Enable Microphone below."
+  }
+  return "Microphone is blocked. Please allow microphone permission in your browser settings."
+}
+
 export type SpeechRecognitionCtor = new () => SpeechRecognition
 
 export function getSpeechRecognitionConstructor(): SpeechRecognitionCtor | null {

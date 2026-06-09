@@ -3,7 +3,11 @@
 import { useState, useEffect, useRef, useCallback } from "react"
 import { Languages, Mic, MicOff, Volume2, VolumeX, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { getSpeechRecognitionConstructor } from "@/lib/voice-chat"
+import {
+  getMicrophoneBlockedMessage,
+  getSpeechRecognitionConstructor,
+  requestMicrophoneAccess,
+} from "@/lib/voice-chat"
 
 export type VoiceLanguage = "en" | "ur" | "pn"
 
@@ -44,6 +48,8 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
   const [isEnding, setIsEnding] = useState(false)
   const [transcript, setTranscript] = useState("")
   const [voiceError, setVoiceError] = useState<string | null>(null)
+  const [micReady, setMicReady] = useState(false)
+  const [enablingMic, setEnablingMic] = useState(false)
 
   const recognitionRef = useRef<SpeechRecognition | null>(null)
   const transcriptRef = useRef("")
@@ -143,9 +149,8 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
         if (endingRef.current) return
 
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          setVoiceError(
-            "Microphone is blocked. Please allow microphone permission in browser settings.",
-          )
+          setVoiceError(getMicrophoneBlockedMessage())
+          setMicReady(false)
           setIsListening(false)
         } else if (event.error === "no-speech" && !endingRef.current) {
           setVoiceError("No speech heard yet. Keep speaking, then tap the red button.")
@@ -172,27 +177,47 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
       recognitionRef.current = recognition
       recognition.start()
     } catch {
-      setVoiceError(
-        "Microphone is blocked. Please allow microphone permission in browser settings.",
-      )
+      setVoiceError(getMicrophoneBlockedMessage())
+      setMicReady(false)
     }
   }, [completeSession])
 
-  useEffect(() => {
+  const enableMicrophone = useCallback(async () => {
+    setEnablingMic(true)
+    setVoiceError(null)
+
+    const { granted, error } = await requestMicrophoneAccess()
+    setEnablingMic(false)
+
+    if (!granted) {
+      setMicReady(false)
+      if (error === "unsupported") {
+        setVoiceError(
+          "Voice input is not supported in this browser. Please use Chrome or tap TAP TO CHAT to type.",
+        )
+      } else {
+        setVoiceError(getMicrophoneBlockedMessage())
+      }
+      return
+    }
+
+    setMicReady(true)
     endingRef.current = false
     completedRef.current = false
     startRecognition()
+  }, [startRecognition])
 
+  useEffect(() => {
     return () => {
       endingRef.current = true
       completedRef.current = true
       stopRecognition()
       clearTimer()
     }
-  }, [startRecognition, stopRecognition, clearTimer])
+  }, [stopRecognition, clearTimer])
 
   const restartListening = (newLang?: VoiceLanguage) => {
-    if (isEnding) return
+    if (isEnding || !micReady) return
     const lang = newLang ?? language
     if (newLang) {
       setLanguage(newLang)
@@ -253,10 +278,10 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
           />
           <div>
             <p className="text-xs font-bold tracking-wider text-[#22c55e]">
-              {isEnding ? "PROCESSING" : "LISTENING"}
+              {isEnding ? "PROCESSING" : micReady ? "LISTENING" : "READY"}
             </p>
             <p className="text-[10px] text-[#22c55e]/80">
-              {isEnding ? "(بھیجا جا رہا ہے)" : "(سن رہا ہوں)"}
+              {isEnding ? "(بھیجا جا رہا ہے)" : micReady ? "(سن رہا ہوں)" : "(مائیکروفون آن کریں)"}
             </p>
           </div>
         </div>
@@ -327,6 +352,22 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
       </div>
 
       <div className="relative z-20 space-y-4 px-5 pb-6">
+        {!micReady && !isEnding && (
+          <button
+            type="button"
+            disabled={enablingMic}
+            onClick={enableMicrophone}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22c55e] px-4 py-4 text-sm font-bold text-black transition-transform active:scale-[0.98] disabled:opacity-70"
+          >
+            {enablingMic ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Mic className="h-5 w-5" />
+            )}
+            {enablingMic ? "Allowing microphone…" : "Enable Microphone"}
+          </button>
+        )}
+
         {voiceError && (
           <p className="rounded-lg bg-red-950/80 px-3 py-2 text-center text-xs text-red-300">
             {voiceError}
@@ -369,9 +410,11 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
               if (next) {
                 stopRecognition()
                 setIsListening(false)
-              } else {
+              } else if (micReady) {
                 endingRef.current = false
                 startRecognition()
+              } else {
+                void enableMicrophone()
               }
             }}
             className="flex h-14 w-14 items-center justify-center rounded-full bg-[#1f1f1f] text-gray-300 transition-colors hover:bg-[#2a2a2a] disabled:opacity-50"

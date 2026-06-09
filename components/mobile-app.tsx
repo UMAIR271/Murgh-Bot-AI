@@ -8,6 +8,7 @@ import { ConsultsPage } from "./consults-page"
 import { ProfilePage } from "./profile-page"
 import { ChatPage } from "./chat-page"
 import { VoiceListeningScreen, type VoiceLanguage } from "./voice-listening-screen"
+import { requestMicrophoneAccess } from "@/lib/voice-chat"
 import { AdminDashboard } from "./admin-dashboard"
 import { DoctorPanel } from "./doctor/doctor-panel"
 import { cn } from "@/lib/utils"
@@ -44,7 +45,9 @@ export function MobileApp({ user, profile }: MobileAppProps) {
     setShowChat(true)
   }
 
-  const handleOpenVoiceChat = () => {
+  const handleOpenVoiceChat = async () => {
+    // Prime mic permission while Safari still has the user's tap gesture.
+    await requestMicrophoneAccess()
     setShowVoiceSession(true)
   }
 
