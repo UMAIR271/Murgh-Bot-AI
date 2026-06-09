@@ -1,10 +1,7 @@
-import { google } from "@ai-sdk/google"
-import { streamText } from "ai"
 import { getLanguageInstruction, type ChatLanguage } from "@/lib/voice-chat"
+import { generateWithProviders, type ChatMessage } from "@/lib/ai-providers"
 
 export const maxDuration = 60
-
-const modelId = "gemini-2.5-flash"
 
 const BASE_SYSTEM_PROMPT = `You are Murgh Bot AI, a helpful poultry assistant for farmers. You can reply in English, Urdu, Punjabi, Roman Urdu, and Roman Punjabi. Help with poultry disease symptoms, broiler farming, layer farming, feed, water, vaccination, mortality, shed management, heat stress, cold stress, FCR, weight gain, egg production, and farm guidance.
 
@@ -15,14 +12,15 @@ For high mortality, breathing problems, bloody diarrhea, paralysis, sudden death
 Be practical, empathetic, and concise. Use local Pakistani farming context when helpful.`
 
 export async function POST(req: Request) {
-  const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
+  const hasGemini = Boolean(process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim())
+  const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim())
 
-  if (!apiKey) {
+  if (!hasGemini && !hasGroq) {
     return Response.json(
       {
-        error: "GOOGLE_GENERATIVE_AI_API_KEY is not configured",
+        error: "No AI provider configured",
         message:
-          "Chat is not configured. Add GOOGLE_GENERATIVE_AI_API_KEY to your .env file and restart the dev server.",
+          "Chat is not configured. Add GOOGLE_GENERATIVE_AI_API_KEY or GROQ_API_KEY to your .env file.",
       },
       { status: 503 },
     )
@@ -30,25 +28,66 @@ export async function POST(req: Request) {
 
   const { messages, language = "auto" } = await req.json()
 
-  const langInstruction = getLanguageInstruction((language as ChatLanguage) || "auto")
-  const systemPrompt = `${BASE_SYSTEM_PROMPT}\n\n${langInstruction}`
+  const rawMessages = Array.isArray(messages) ? messages : []
 
-  try {
-    const result = streamText({
-      model: google(modelId),
-      system: systemPrompt,
-      messages: messages.map((m: { role: string; content: string }) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      })),
-    })
+  const cleanMessages = rawMessages
+    .filter(
+      (m: { role?: string; content?: string }) =>
+        m?.content && String(m.content).trim().length > 0,
+    )
+    .map((m: { role: string; content: string }) => ({
+      role: (m.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+      content: String(m.content).trim(),
+    }))
 
-    return result.toTextStreamResponse()
-  } catch (error) {
-    console.error("Chat API error:", error)
+  const normalizedMessages: ChatMessage[] = []
+  for (const msg of cleanMessages) {
+    const last = normalizedMessages[normalizedMessages.length - 1]
+    if (last && last.role === msg.role) {
+      last.content = `${last.content}\n${msg.content}`
+    } else {
+      normalizedMessages.push({ role: msg.role, content: msg.content })
+    }
+  }
+
+  if (normalizedMessages.length === 0) {
     return Response.json(
-      { error: "Failed to generate response", message: "I apologize, but I encountered an error. Please try again." },
-      { status: 500 },
+      {
+        error: "No messages provided",
+        message: "No messages to send. Please type or speak your question again.",
+      },
+      { status: 400 },
     )
   }
+
+  const langInstruction = getLanguageInstruction((language as ChatLanguage) || "auto")
+  const systemPrompt = `${BASE_SYSTEM_PROMPT}\n\n${langInstruction}\n\nAlways provide a helpful, non-empty reply in the selected language. Never return a blank response.`
+
+  const result = await generateWithProviders(systemPrompt, normalizedMessages)
+
+  if ("text" in result) {
+    return new Response(result.text, {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    })
+  }
+
+  if (result.error === "rate_limit") {
+    return Response.json(
+      {
+        error: "rate_limited",
+        message:
+          "AI is busy right now (rate limit reached). Please wait a few seconds and try again.",
+      },
+      { status: 429 },
+    )
+  }
+
+  return Response.json(
+    {
+      error: "Failed to generate response",
+      message: "I could not generate a reply. Please try again in a moment.",
+    },
+    { status: 500 },
+  )
 }

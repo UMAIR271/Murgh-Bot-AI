@@ -7,9 +7,12 @@ import {
   CHAT_LANGUAGES,
   QUICK_PROMPTS,
   getSpeechRecognitionLang,
-  getSpeechSynthesisLang,
+  getSpeechRecognitionFallbacks,
   getSpeechRecognitionConstructor,
-  pickVoiceForLanguage,
+  getTtsLanguage,
+  speakText,
+  stopAllSpeech,
+  waitForVoices,
   type ChatLanguage,
 } from "@/lib/voice-chat"
 
@@ -29,6 +32,28 @@ interface Message {
 const VOICE_NOTE =
   "Voice support depends on your browser. Urdu and Punjabi voice may work better on Chrome. You can always type Roman Urdu or Punjabi."
 
+function toApiMessages(messages: Message[]) {
+  return messages
+    .filter((m) => m.content.trim().length > 0)
+    .map((m) => ({ role: m.role, content: m.content.trim() }))
+}
+
+function normalizeApiMessages(messages: { role: string; content: string }[]) {
+  const cleaned = messages.filter((m) => m.content.trim().length > 0)
+  const merged: { role: string; content: string }[] = []
+
+  for (const msg of cleaned) {
+    const last = merged[merged.length - 1]
+    if (last && last.role === msg.role) {
+      last.content = `${last.content}\n${msg.content}`
+    } else {
+      merged.push({ ...msg })
+    }
+  }
+
+  return merged
+}
+
 export function ChatPage({
   onBack,
   initialMessage,
@@ -42,6 +67,7 @@ export function ChatPage({
   const [isListening, setIsListening] = useState(false)
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [punjabiVoiceWarning, setPunjabiVoiceWarning] = useState(false)
+  const [ttsWarning, setTtsWarning] = useState<string | null>(null)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
   const [input, setInput] = useState("")
@@ -59,6 +85,14 @@ export function ChatPage({
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const initialMessageSent = useRef(false)
   const pendingTranscriptRef = useRef("")
+  const voiceSentRef = useRef(false)
+  const isLoadingRef = useRef(false)
+  const pendingQueueRef = useRef<string[]>([])
+  const messagesRef = useRef<Message[]>(messages)
+  const selectedLanguageRef = useRef(selectedLanguage)
+
+  selectedLanguageRef.current = selectedLanguage
+  messagesRef.current = messages
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -69,60 +103,53 @@ export function ChatPage({
   }, [messages, isLoading])
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.getVoices()
-    }
+    waitForVoices()
   }, [])
 
   const stopSpeaking = useCallback(() => {
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel()
-    }
+    stopAllSpeech()
     setIsSpeaking(false)
     setSpeakingMessageId(null)
   }, [])
 
   const speakMessage = useCallback(
-    (text: string, messageId: string) => {
-      if (!("speechSynthesis" in window)) return
+    async (text: string, messageId: string, languageOverride?: ChatLanguage) => {
+      if (!text.trim()) return
 
       stopSpeaking()
+      setTtsWarning(null)
 
-      const utterance = new SpeechSynthesisUtterance(text)
-      const lang = getSpeechSynthesisLang(selectedLanguage)
-      utterance.lang = lang
+      const ttsLang = getTtsLanguage(
+        languageOverride ?? selectedLanguageRef.current,
+        text,
+      )
 
-      let voice = pickVoiceForLanguage(selectedLanguage)
-      if (selectedLanguage === "pn" && !voice) {
-        voice = pickVoiceForLanguage("pn")
-        if (!voice) {
-          utterance.lang = "pa-IN"
-        }
-      }
-      if (voice) utterance.voice = voice
+      const result = await speakText(
+        text,
+        ttsLang,
+        () => {
+          setIsSpeaking(true)
+          setSpeakingMessageId(messageId)
+        },
+        () => {
+          setIsSpeaking(false)
+          setSpeakingMessageId(null)
+        },
+      )
 
-      utterance.onstart = () => {
-        setIsSpeaking(true)
-        setSpeakingMessageId(messageId)
+      if (!result.ok && result.warning) {
+        setTtsWarning(result.warning)
+      } else if (result.warning) {
+        setTtsWarning(result.warning)
       }
-      utterance.onend = () => {
-        setIsSpeaking(false)
-        setSpeakingMessageId(null)
-      }
-      utterance.onerror = () => {
-        setIsSpeaking(false)
-        setSpeakingMessageId(null)
-      }
-
-      window.speechSynthesis.speak(utterance)
     },
-    [selectedLanguage, stopSpeaking],
+    [stopSpeaking],
   )
 
-  const sendMessage = useCallback(
+  const sendMessageInternal = useCallback(
     async (content: string, autoSpeakReply = true) => {
       const trimmed = content.trim()
-      if (!trimmed || isLoading) return
+      if (!trimmed) return
 
       const userMessage: Message = {
         id: `user-${Date.now()}`,
@@ -131,22 +158,21 @@ export function ChatPage({
       }
 
       const assistantId = `assistant-${Date.now()}`
+      const language = selectedLanguageRef.current
+      const placeholder: Message = { id: assistantId, role: "assistant", content: "" }
+      const nextMessages = [...messagesRef.current, userMessage, placeholder]
+      const historyForApi = normalizeApiMessages(toApiMessages([...messagesRef.current, userMessage]))
 
-      let historyForApi: { role: string; content: string }[] = []
+      if (historyForApi.length === 0) {
+        console.error("Chat: refusing to send empty message history")
+        return
+      }
 
-      setMessages((prev) => {
-        historyForApi = [...prev, userMessage].map((m) => ({
-          role: m.role,
-          content: m.content,
-        }))
-        return [
-          ...prev,
-          userMessage,
-          { id: assistantId, role: "assistant", content: "" },
-        ]
-      })
+      messagesRef.current = nextMessages
+      setMessages(nextMessages)
 
       setInput("")
+      isLoadingRef.current = true
       setIsLoading(true)
 
       try {
@@ -155,7 +181,7 @@ export function ChatPage({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             messages: historyForApi,
-            language: selectedLanguage,
+            language,
           }),
         })
 
@@ -166,16 +192,21 @@ export function ChatPage({
 
         if (!response.ok) {
           const err = await response.json().catch(() => ({}))
-          throw new Error(err.message || "Failed to get response")
+          throw new Error(
+            err.message || err.error || `Failed to get response (${response.status})`,
+          )
         }
 
         const reader = response.body?.getReader()
         if (!reader) {
-          const text = await response.text()
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: text } : m)),
+          const text = (await response.text()).trim()
+          if (!text) throw new Error("Empty response from AI")
+          const updated = messagesRef.current.map((m) =>
+            m.id === assistantId ? { ...m, content: text } : m,
           )
-          if (autoSpeakReply && text) speakMessage(text, assistantId)
+          messagesRef.current = updated
+          setMessages(updated)
+          if (autoSpeakReply) await speakMessage(text, assistantId, language)
           return
         }
 
@@ -186,13 +217,20 @@ export function ChatPage({
           const { done, value } = await reader.read()
           if (done) break
           fullText += decoder.decode(value, { stream: true })
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: fullText } : m)),
+          const updated = messagesRef.current.map((m) =>
+            m.id === assistantId ? { ...m, content: fullText } : m,
           )
+          messagesRef.current = updated
+          setMessages(updated)
         }
 
-        if (autoSpeakReply && fullText.trim()) {
-          speakMessage(fullText, assistantId)
+        fullText = fullText.trim()
+        if (!fullText) {
+          throw new Error("Empty response from AI. Please try again.")
+        }
+
+        if (autoSpeakReply) {
+          await speakMessage(fullText, assistantId, language)
         }
       } catch (error) {
         console.error("Chat error:", error)
@@ -201,16 +239,40 @@ export function ChatPage({
             ? error.message
             : "I apologize, but I encountered an error. Please try again or consult a poultry veterinarian."
 
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId ? { ...m, content: errText } : m,
-          ),
+        const updated = messagesRef.current.map((m) =>
+          m.id === assistantId ? { ...m, content: errText } : m,
         )
+        messagesRef.current = updated
+        setMessages(updated)
       } finally {
+        isLoadingRef.current = false
         setIsLoading(false)
+
+        const next = pendingQueueRef.current.shift()
+        if (next) {
+          void sendMessageInternal(next, true)
+        }
       }
     },
-    [isLoading, selectedLanguage, speakMessage],
+    [speakMessage],
+  )
+
+  const sendMessage = useCallback(
+    (content: string, autoSpeakReply = true) => {
+      const trimmed = content.trim()
+      if (!trimmed) return
+
+      stopSpeaking()
+
+      if (isLoadingRef.current) {
+        pendingQueueRef.current.push(trimmed)
+        setInput("")
+        return
+      }
+
+      void sendMessageInternal(trimmed, autoSpeakReply)
+    },
+    [sendMessageInternal, stopSpeaking],
   )
 
   useEffect(() => {
@@ -221,14 +283,28 @@ export function ChatPage({
   }, [initialMessage, sendMessage])
 
   const stopListening = useCallback(() => {
-    recognitionRef.current?.stop()
+    const recognition = recognitionRef.current
     recognitionRef.current = null
+    if (recognition) {
+      recognition.onend = null
+      try {
+        recognition.stop()
+      } catch {
+        /* ignore */
+      }
+    }
     setIsListening(false)
   }, [])
 
   const startListening = useCallback(() => {
+    if (isLoadingRef.current) {
+      setVoiceError("Please wait for the current reply to finish.")
+      return
+    }
+
     setVoiceError(null)
     setPunjabiVoiceWarning(false)
+    stopSpeaking()
 
     const SpeechRecognition = getSpeechRecognitionConstructor()
     if (!SpeechRecognition) {
@@ -238,11 +314,11 @@ export function ChatPage({
       return
     }
 
-    let lang = getSpeechRecognitionLang(selectedLanguage)
-    if (selectedLanguage === "pn") {
-      setPunjabiVoiceWarning(true)
-      lang = "pa-PK"
-    }
+    const language = selectedLanguageRef.current
+    if (language === "pn") setPunjabiVoiceWarning(true)
+
+    const locales = getSpeechRecognitionFallbacks(language)
+    const lang = locales[0] ?? getSpeechRecognitionLang(language)
 
     try {
       const recognition = new SpeechRecognition()
@@ -252,16 +328,22 @@ export function ChatPage({
       recognition.maxAlternatives = 1
 
       pendingTranscriptRef.current = ""
+      voiceSentRef.current = false
 
       recognition.onstart = () => {
         setIsListening(true)
         setVoiceError(null)
+        voiceSentRef.current = false
       }
 
       recognition.onresult = (event: SpeechRecognitionEvent) => {
         let transcript = ""
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript
+          if (event.results[i].isFinal) {
+            transcript += event.results[i][0].transcript
+          } else {
+            transcript += event.results[i][0].transcript
+          }
         }
         pendingTranscriptRef.current = transcript
         setInput(transcript)
@@ -269,13 +351,18 @@ export function ChatPage({
 
       recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
         setIsListening(false)
+        if (event.error === "aborted") return
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
           setVoiceError(
             "Microphone is blocked. Please allow microphone permission in browser settings.",
           )
         } else if (event.error === "no-speech") {
           setVoiceError("No speech detected. Please try again.")
-        } else if (selectedLanguage === "pn") {
+        } else if (language === "ur") {
+          setVoiceError(
+            "Urdu voice may be limited in this browser. Try Chrome, or type in Urdu/Roman Urdu.",
+          )
+        } else if (language === "pn") {
           setVoiceError(
             "Punjabi voice support may be limited in this browser. Please type Punjabi or Roman Punjabi.",
           )
@@ -286,11 +373,14 @@ export function ChatPage({
 
       recognition.onend = () => {
         setIsListening(false)
+        recognitionRef.current = null
+
         const transcript = pendingTranscriptRef.current.trim()
-        if (transcript) {
-          setInput(transcript)
-          sendMessage(transcript, true)
-        }
+        if (!transcript || voiceSentRef.current) return
+
+        voiceSentRef.current = true
+        setInput(transcript)
+        sendMessage(transcript, true)
       }
 
       recognitionRef.current = recognition
@@ -300,7 +390,7 @@ export function ChatPage({
         "Microphone is blocked. Please allow microphone permission in browser settings.",
       )
     }
-  }, [selectedLanguage, sendMessage])
+  }, [sendMessage, stopSpeaking])
 
   useEffect(() => {
     return () => {
@@ -318,7 +408,6 @@ export function ChatPage({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
-      {/* Header */}
       <div className="shrink-0 border-b border-border px-4 py-3">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} className="rounded-full p-1 active:bg-muted">
@@ -353,7 +442,10 @@ export function ChatPage({
               <button
                 key={lang.code}
                 type="button"
-                onClick={() => setSelectedLanguage(lang.code)}
+                onClick={() => {
+                  setSelectedLanguage(lang.code)
+                  selectedLanguageRef.current = lang.code
+                }}
                 className={cn(
                   "rounded-full px-3 py-1 text-xs font-semibold transition-colors",
                   selectedLanguage === lang.code
@@ -368,7 +460,6 @@ export function ChatPage({
         </div>
       </div>
 
-      {/* Messages */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {messages.map((msg) => (
           <div
@@ -381,7 +472,15 @@ export function ChatPage({
             )}
           >
             <p className="whitespace-pre-line text-sm leading-relaxed">
-              {msg.content || (isLoading && msg.role === "assistant" ? "..." : "")}
+              {msg.content ||
+                (isLoading && msg.role === "assistant" && msg.content === "" ? (
+                  <span className="inline-flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Thinking...
+                  </span>
+                ) : (
+                  ""
+                ))}
             </p>
             {msg.role === "assistant" && msg.content && (
               <button
@@ -389,7 +488,7 @@ export function ChatPage({
                 onClick={() =>
                   speakingMessageId === msg.id
                     ? stopSpeaking()
-                    : speakMessage(msg.content, msg.id)
+                    : void speakMessage(msg.content, msg.id, selectedLanguage)
                 }
                 className="mt-2 flex items-center gap-1 text-xs font-medium text-primary"
               >
@@ -408,13 +507,6 @@ export function ChatPage({
             )}
           </div>
         ))}
-
-        {isLoading && !messages.some((m) => m.role === "assistant" && m.content === "") && (
-          <div className="mb-4 mr-auto flex max-w-[85%] items-center gap-2 rounded-2xl bg-muted px-4 py-3">
-            <Loader2 className="h-4 w-4 animate-spin text-primary" />
-            <span className="text-sm text-muted-foreground">Murgh Bot is thinking...</span>
-          </div>
-        )}
 
         {messages.length === 1 && !isLoading && (
           <div className="mt-2">
@@ -437,9 +529,8 @@ export function ChatPage({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input */}
       <div className="shrink-0 border-t border-border bg-white p-4">
-        {(voiceError || punjabiVoiceWarning) && (
+        {(voiceError || punjabiVoiceWarning || ttsWarning) && (
           <p
             className={cn(
               "mb-2 text-xs",
@@ -447,6 +538,7 @@ export function ChatPage({
             )}
           >
             {voiceError ||
+              ttsWarning ||
               "Punjabi voice support may be limited. You can type Punjabi or Roman Punjabi."}
           </p>
         )}
@@ -476,7 +568,7 @@ export function ChatPage({
             <button
               type="button"
               onClick={isListening ? stopListening : startListening}
-              disabled={isLoading || !speechSupported}
+              disabled={!speechSupported}
               title={
                 speechSupported
                   ? "Voice input"
