@@ -387,6 +387,123 @@ export function isSafariBrowser(): boolean {
   return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS/i.test(ua)
 }
 
+/** Safari mic may work but Web Speech Recognition does not — use server STT instead. */
+export function shouldUseServerStt(): boolean {
+  return isSafariBrowser()
+}
+
+function pickRecordingMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined
+  for (const type of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/aac"]) {
+    if (MediaRecorder.isTypeSupported(type)) return type
+  }
+  return undefined
+}
+
+/** Record microphone audio for server-side transcription (Safari). */
+export class AudioCapture {
+  private stream: MediaStream | null = null
+  private recorder: MediaRecorder | null = null
+  private chunks: Blob[] = []
+
+  get isActive() {
+    return this.recorder?.state === "recording"
+  }
+
+  async start(): Promise<void> {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const mimeType = pickRecordingMimeType()
+    this.recorder = mimeType
+      ? new MediaRecorder(this.stream, { mimeType })
+      : new MediaRecorder(this.stream)
+    this.chunks = []
+    this.recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) this.chunks.push(event.data)
+    }
+    this.recorder.start(400)
+  }
+
+  async stop(): Promise<Blob> {
+    const recorder = this.recorder
+    if (!recorder || recorder.state === "inactive") {
+      const type = this.chunks[0]?.type || "audio/webm"
+      const blob = new Blob(this.chunks, { type })
+      this.cleanup()
+      return blob
+    }
+
+    return new Promise((resolve, reject) => {
+      recorder.onstop = () => {
+        const type = recorder.mimeType || this.chunks[0]?.type || "audio/webm"
+        const blob = new Blob(this.chunks, { type })
+        this.cleanup()
+        resolve(blob)
+      }
+      recorder.onerror = () => {
+        this.cleanup()
+        reject(new Error("Recording failed"))
+      }
+      recorder.stop()
+    })
+  }
+
+  cancel() {
+    try {
+      if (this.recorder?.state === "recording") this.recorder.stop()
+    } catch {
+      /* ignore */
+    }
+    this.cleanup()
+    this.chunks = []
+  }
+
+  private cleanup() {
+    this.stream?.getTracks().forEach((track) => track.stop())
+    this.stream = null
+    this.recorder = null
+  }
+}
+
+export async function transcribeAudioBlob(
+  blob: Blob,
+  language: ChatLanguage,
+): Promise<{ text: string; error?: string }> {
+  if (!blob.size) {
+    return { text: "", error: "No audio recorded. Please speak louder and try again." }
+  }
+
+  const formData = new FormData()
+  const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("aac") ? "aac" : "webm"
+  formData.append("file", blob, `recording.${ext}`)
+  const lang = language === "pn" ? "pa" : language === "auto" ? "" : language
+  if (lang) formData.append("language", lang)
+
+  const res = await fetch("/api/stt", { method: "POST", body: formData })
+  const data = (await res.json().catch(() => ({}))) as { text?: string; message?: string; error?: string }
+
+  if (!res.ok) {
+    return {
+      text: "",
+      error: data.message || data.error || "Could not transcribe audio. Please type your message.",
+    }
+  }
+
+  const text = String(data.text || "").trim()
+  if (!text) {
+    return { text: "", error: "No speech detected. Please try again or type your message." }
+  }
+
+  return { text }
+}
+
+export function isVoiceInputSupported(): boolean {
+  if (typeof window === "undefined") return false
+  if (shouldUseServerStt()) {
+    return Boolean(navigator.mediaDevices && typeof MediaRecorder !== "undefined")
+  }
+  return Boolean(getSpeechRecognitionConstructor())
+}
+
 /** Safari requires mic permission from a user tap — call this before speech recognition. */
 export async function requestMicrophoneAccess(): Promise<{
   granted: boolean
@@ -411,9 +528,13 @@ export async function requestMicrophoneAccess(): Promise<{
 
 export function getMicrophoneBlockedMessage(): string {
   if (isSafariBrowser()) {
-    return "Safari blocked the microphone. Tap the AA icon in the address bar → Website Settings → Microphone → Allow, then tap Enable Microphone below."
+    return "Microphone access denied. In Safari: tap AA in the address bar → Website Settings → Microphone → Allow, then tap Enable Microphone again."
   }
   return "Microphone is blocked. Please allow microphone permission in your browser settings."
+}
+
+export function getSafariVoiceHint(): string {
+  return "Safari: tap Enable Microphone, speak, then tap the red button when finished."
 }
 
 export type SpeechRecognitionCtor = new () => SpeechRecognition

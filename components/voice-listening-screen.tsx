@@ -4,9 +4,13 @@ import { useState, useEffect, useRef, useCallback } from "react"
 import { Languages, Mic, MicOff, Volume2, VolumeX, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import {
+  AudioCapture,
   getMicrophoneBlockedMessage,
+  getSafariVoiceHint,
   getSpeechRecognitionConstructor,
   requestMicrophoneAccess,
+  shouldUseServerStt,
+  transcribeAudioBlob,
 } from "@/lib/voice-chat"
 
 export type VoiceLanguage = "en" | "ur" | "pn"
@@ -52,6 +56,8 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
   const [enablingMic, setEnablingMic] = useState(false)
 
   const recognitionRef = useRef<SpeechRecognition | null>(null)
+  const audioCaptureRef = useRef<AudioCapture | null>(null)
+  const useServerSttRef = useRef(shouldUseServerStt())
   const transcriptRef = useRef("")
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const endingRef = useRef(false)
@@ -72,6 +78,9 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
   }, [])
 
   const stopRecognition = useCallback(() => {
+    audioCaptureRef.current?.cancel()
+    audioCaptureRef.current = null
+
     const recognition = recognitionRef.current
     recognitionRef.current = null
     if (!recognition) return
@@ -182,6 +191,26 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
     }
   }, [completeSession])
 
+  const startServerRecording = useCallback(async () => {
+    try {
+      const capture = new AudioCapture()
+      await capture.start()
+      audioCaptureRef.current = capture
+      setMicReady(true)
+      setIsListening(true)
+      setVoiceError(null)
+      if (!timerRef.current) {
+        timerRef.current = setInterval(() => {
+          setElapsed((prev) => prev + 1)
+        }, 1000)
+      }
+    } catch {
+      setMicReady(false)
+      setIsListening(false)
+      setVoiceError(getMicrophoneBlockedMessage())
+    }
+  }, [])
+
   const enableMicrophone = useCallback(async () => {
     setEnablingMic(true)
     setVoiceError(null)
@@ -201,11 +230,17 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
       return
     }
 
-    setMicReady(true)
     endingRef.current = false
     completedRef.current = false
+
+    if (useServerSttRef.current) {
+      await startServerRecording()
+      return
+    }
+
+    setMicReady(true)
     startRecognition()
-  }, [startRecognition])
+  }, [startRecognition, startServerRecording])
 
   useEffect(() => {
     return () => {
@@ -228,15 +263,46 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
     endingRef.current = false
     completedRef.current = false
     stopRecognition()
-    setTimeout(() => startRecognition(lang), 250)
+    setTimeout(() => {
+      if (useServerSttRef.current) {
+        void startServerRecording()
+      } else {
+        startRecognition(lang)
+      }
+    }, 250)
   }
 
-  const finishSession = () => {
+  const finishSession = async () => {
     if (isEnding || endingRef.current || completedRef.current) return
 
     endingRef.current = true
     setIsEnding(true)
     setVoiceError(null)
+
+    if (useServerSttRef.current && audioCaptureRef.current) {
+      try {
+        const blob = await audioCaptureRef.current.stop()
+        audioCaptureRef.current = null
+        setIsListening(false)
+
+        const { text, error } = await transcribeAudioBlob(blob, languageRef.current)
+        if (error && !text) {
+          setVoiceError(error)
+          setIsEnding(false)
+          endingRef.current = false
+          return
+        }
+
+        transcriptRef.current = text
+        setTranscript(text)
+        completeSession(text)
+      } catch {
+        setVoiceError("Could not process voice. Please try again or use chat to type.")
+        setIsEnding(false)
+        endingRef.current = false
+      }
+      return
+    }
 
     const recognition = recognitionRef.current
 
@@ -346,26 +412,33 @@ export function VoiceListeningScreen({ onEnd, onCancel }: VoiceListeningScreenPr
           </p>
         ) : (
           <p className="relative z-10 mt-4 text-center text-xs text-gray-500">
-            Your words will appear here as you speak…
+            {useServerSttRef.current
+              ? "Speak now — your words are transcribed when you tap the red button"
+              : "Your words will appear here as you speak…"}
           </p>
         )}
       </div>
 
       <div className="relative z-20 space-y-4 px-5 pb-6">
         {!micReady && !isEnding && (
-          <button
-            type="button"
-            disabled={enablingMic}
-            onClick={enableMicrophone}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22c55e] px-4 py-4 text-sm font-bold text-black transition-transform active:scale-[0.98] disabled:opacity-70"
-          >
-            {enablingMic ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              <Mic className="h-5 w-5" />
+          <>
+            <button
+              type="button"
+              disabled={enablingMic}
+              onClick={enableMicrophone}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22c55e] px-4 py-4 text-sm font-bold text-black transition-transform active:scale-[0.98] disabled:opacity-70"
+            >
+              {enablingMic ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+              {enablingMic ? "Allowing microphone…" : "Enable Microphone"}
+            </button>
+            {useServerSttRef.current && (
+              <p className="text-center text-[10px] text-gray-500">{getSafariVoiceHint()}</p>
             )}
-            {enablingMic ? "Allowing microphone…" : "Enable Microphone"}
-          </button>
+          </>
         )}
 
         {voiceError && (

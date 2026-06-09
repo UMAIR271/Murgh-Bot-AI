@@ -8,9 +8,14 @@ import {
   QUICK_PROMPTS,
   getSpeechRecognitionLang,
   getSpeechRecognitionFallbacks,
+  AudioCapture,
   getSpeechRecognitionConstructor,
   getMicrophoneBlockedMessage,
+  getSafariVoiceHint,
+  isVoiceInputSupported,
   requestMicrophoneAccess,
+  shouldUseServerStt,
+  transcribeAudioBlob,
   getTtsLanguage,
   speakText,
   stopAllSpeech,
@@ -32,7 +37,7 @@ interface Message {
 }
 
 const VOICE_NOTE =
-  "Voice support depends on your browser. Urdu and Punjabi voice may work better on Chrome. You can always type Roman Urdu or Punjabi."
+  "Urdu/Punjabi Listen uses server audio. Safari records your voice — tap stop when finished. Chrome has live captions."
 
 function toApiMessages(messages: Message[]) {
   return messages
@@ -84,6 +89,9 @@ export function ChatPage({
   ])
 
   const recognitionRef = useRef<SpeechRecognition | null>(null)
+  const audioCaptureRef = useRef<AudioCapture | null>(null)
+  const useServerSttRef = useRef(shouldUseServerStt())
+  const [isTranscribing, setIsTranscribing] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const initialMessageSent = useRef(false)
   const pendingTranscriptRef = useRef("")
@@ -284,7 +292,34 @@ export function ChatPage({
     }
   }, [initialMessage, sendMessage])
 
-  const stopListening = useCallback(() => {
+  const stopListening = useCallback(async () => {
+    if (useServerSttRef.current && audioCaptureRef.current) {
+      setIsListening(false)
+      setIsTranscribing(true)
+      setVoiceError(null)
+
+      try {
+        const blob = await audioCaptureRef.current.stop()
+        audioCaptureRef.current = null
+        const { text, error } = await transcribeAudioBlob(blob, selectedLanguageRef.current)
+
+        if (error && !text) {
+          setVoiceError(error)
+          return
+        }
+
+        if (text) {
+          setInput(text)
+          sendMessage(text, true)
+        }
+      } catch {
+        setVoiceError("Could not transcribe voice. Please type your message.")
+      } finally {
+        setIsTranscribing(false)
+      }
+      return
+    }
+
     const recognition = recognitionRef.current
     recognitionRef.current = null
     if (recognition) {
@@ -296,7 +331,7 @@ export function ChatPage({
       }
     }
     setIsListening(false)
-  }, [])
+  }, [sendMessage])
 
   const startListening = useCallback(async () => {
     if (isLoadingRef.current) {
@@ -311,6 +346,20 @@ export function ChatPage({
     const mic = await requestMicrophoneAccess()
     if (!mic.granted) {
       setVoiceError(getMicrophoneBlockedMessage())
+      return
+    }
+
+    if (useServerSttRef.current) {
+      try {
+        const capture = new AudioCapture()
+        await capture.start()
+        audioCaptureRef.current = capture
+        setIsListening(true)
+        setVoiceError(null)
+        setInput("")
+      } catch {
+        setVoiceError(getMicrophoneBlockedMessage())
+      }
       return
     }
 
@@ -398,6 +447,8 @@ export function ChatPage({
 
   useEffect(() => {
     return () => {
+      audioCaptureRef.current?.cancel()
+      audioCaptureRef.current = null
       stopListening()
       stopSpeaking()
     }
@@ -408,7 +459,7 @@ export function ChatPage({
     sendMessage(input)
   }
 
-  const speechSupported = typeof window !== "undefined" && !!getSpeechRecognitionConstructor()
+  const speechSupported = typeof window !== "undefined" && isVoiceInputSupported()
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
@@ -549,23 +600,36 @@ export function ChatPage({
 
         <p className="mb-2 text-[10px] leading-relaxed text-muted-foreground">{VOICE_NOTE}</p>
 
-        {isListening ? (
+        {isListening || isTranscribing ? (
           <div className="flex flex-col items-center gap-3 py-2">
             <div className="flex items-center gap-2">
               <span className="h-3 w-3 animate-pulse rounded-full bg-red-500" />
-              <span className="text-sm font-semibold text-foreground">Listening...</span>
+              <span className="text-sm font-semibold text-foreground">
+                {isTranscribing ? "Transcribing..." : "Recording..."}
+              </span>
             </div>
             <p className="max-w-full truncate px-2 text-center text-sm text-muted-foreground">
-              {input || "Speak now..."}
+              {isTranscribing
+                ? "Converting your voice to text..."
+                : useServerSttRef.current
+                  ? getSafariVoiceHint()
+                  : input || "Speak now..."}
             </p>
             <button
               type="button"
-              onClick={stopListening}
-              className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500 text-white"
+              onClick={() => void stopListening()}
+              disabled={isTranscribing}
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500 text-white disabled:opacity-60"
             >
-              <Square className="h-6 w-6 fill-white" />
+              {isTranscribing ? (
+                <Loader2 className="h-6 w-6 animate-spin" />
+              ) : (
+                <Square className="h-6 w-6 fill-white" />
+              )}
             </button>
-            <span className="text-xs text-muted-foreground">Tap to stop — sends when you finish</span>
+            <span className="text-xs text-muted-foreground">
+              {isTranscribing ? "Please wait..." : "Tap to stop — sends when you finish"}
+            </span>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="flex items-center gap-2">
