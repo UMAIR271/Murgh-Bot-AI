@@ -23,6 +23,20 @@ export default function Page() {
     const supabase = createClient()
     let cancelled = false
 
+    async function loadProfile(userId: string) {
+      // Defer DB call so we never hold the auth lock (avoids deadlocking other queries).
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (cancelled) return
+
+      const { data: profileData } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", userId)
+        .single()
+
+      if (!cancelled) setProfile(profileData)
+    }
+
     async function loadUserAndProfile() {
       try {
         const sessionResult = await withTimeout(
@@ -37,14 +51,7 @@ export default function Page() {
         if (session?.user) {
           setUser(session.user)
           setLoading(false)
-
-          const { data: profileData } = await supabase
-            .from("profiles")
-            .select("*")
-            .eq("id", session.user.id)
-            .single()
-
-          if (!cancelled) setProfile(profileData)
+          void loadProfile(session.user.id)
           return
         }
       } catch (error) {
@@ -58,17 +65,12 @@ export default function Page() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       if (cancelled) return
 
       setUser(session?.user ?? null)
       if (session?.user) {
-        const { data: profileData } = await supabase
-          .from("profiles")
-          .select("*")
-          .eq("id", session.user.id)
-          .single()
-        if (!cancelled) setProfile(profileData)
+        void loadProfile(session.user.id)
       } else {
         setProfile(null)
       }

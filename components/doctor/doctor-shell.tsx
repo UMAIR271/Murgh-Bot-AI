@@ -19,47 +19,44 @@ export function DoctorShell({
   hideNav = false,
 }: DoctorShellProps) {
   return (
-    <div className="relative mx-auto w-full max-w-[420px]">
-      <div className="relative flex h-[min(88dvh,860px)] min-h-[560px] flex-col overflow-hidden rounded-[3rem] border-8 border-gray-900 bg-white shadow-2xl">
-        <div
-          id="mobile-app-screen"
-          className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white"
-        >
-          {children}
-        </div>
-
-        {!hideNav && (
-          <div className="shrink-0 border-t border-border bg-white pb-6 pt-2 shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
-            <div className="flex items-center justify-around">
-              <NavItem
-                icon={<LayoutGrid className="h-5 w-5" />}
-                label="Dashboard"
-                isActive={activeTab === "dashboard"}
-                onClick={() => onTabChange("dashboard")}
-              />
-              <NavItem
-                icon={<Inbox className="h-5 w-5" />}
-                label="Requests"
-                isActive={activeTab === "requests"}
-                onClick={() => onTabChange("requests")}
-              />
-              <NavItem
-                icon={<MessageSquare className="h-5 w-5" />}
-                label="Chats"
-                isActive={activeTab === "chats"}
-                onClick={() => onTabChange("chats")}
-              />
-              <NavItem
-                icon={<Settings className="h-5 w-5" />}
-                label="Settings"
-                isActive={activeTab === "settings"}
-                onClick={() => onTabChange("settings")}
-              />
-            </div>
-            <div className="mx-auto mt-2 h-1 w-32 rounded-full bg-gray-300" />
-          </div>
-        )}
+    <div className="relative mx-auto flex h-dvh w-full max-w-[430px] flex-col overflow-hidden bg-white shadow-xl">
+      <div
+        id="mobile-app-screen"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white"
+      >
+        {children}
       </div>
+
+      {!hideNav && (
+        <div className="shrink-0 border-t border-border bg-white pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+          <div className="flex items-center justify-around">
+            <NavItem
+              icon={<LayoutGrid className="h-5 w-5" />}
+              label="Dashboard"
+              isActive={activeTab === "dashboard"}
+              onClick={() => onTabChange("dashboard")}
+            />
+            <NavItem
+              icon={<Inbox className="h-5 w-5" />}
+              label="Requests"
+              isActive={activeTab === "requests"}
+              onClick={() => onTabChange("requests")}
+            />
+            <NavItem
+              icon={<MessageSquare className="h-5 w-5" />}
+              label="Chats"
+              isActive={activeTab === "chats"}
+              onClick={() => onTabChange("chats")}
+            />
+            <NavItem
+              icon={<Settings className="h-5 w-5" />}
+              label="Settings"
+              isActive={activeTab === "settings"}
+              onClick={() => onTabChange("settings")}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

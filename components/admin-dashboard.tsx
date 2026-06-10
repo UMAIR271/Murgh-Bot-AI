@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react"
 import {
-  Bell,
   BookOpen,
   Bot,
   Database,
@@ -16,7 +15,9 @@ import {
   UserRound,
   Users,
 } from "lucide-react"
+import { Header } from "./header"
 import { createClient } from "@/lib/supabase/client"
+import { withQueryTimeout } from "@/lib/fetch-with-timeout"
 import { cn } from "@/lib/utils"
 
 type AdminTab = "dashboard" | "users" | "doctors" | "integrations"
@@ -57,6 +58,7 @@ export function AdminDashboard({ user, profile }: AdminDashboardProps) {
   const [doctors, setDoctors] = useState<DoctorWithProfile[]>([])
   const [activeConsults, setActiveConsults] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [userFilter, setUserFilter] = useState<UserFilter>("all")
   const [doctorFilter, setDoctorFilter] = useState<DoctorFilter>("all")
   const [doctorSearch, setDoctorSearch] = useState("")
@@ -67,25 +69,35 @@ export function AdminDashboard({ user, profile }: AdminDashboardProps) {
 
   const loadAdminData = async () => {
     setLoading(true)
-    const supabase = createClient()
+    setLoadError(null)
 
-    const [profilesRes, doctorsRes, consultsRes] = await Promise.all([
-      supabase.from("profiles").select("*").order("created_at", { ascending: false }),
-      supabase
-        .from("profiles")
-        .select("*, doctor_profiles(*)")
-        .eq("role", "doctor")
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("consultations")
-        .select("id", { count: "exact" })
-        .in("status", ["pending", "accepted", "replied"]),
-    ])
+    try {
+      const res = await withQueryTimeout(fetch("/api/admin/data", { credentials: "include" }))
+      const body = (await res.json()) as {
+        users?: Profile[]
+        doctors?: DoctorWithProfile[]
+        activeConsults?: number
+        error?: string
+      }
 
-    setUsers((profilesRes.data as Profile[]) || [])
-    setDoctors((doctorsRes.data as DoctorWithProfile[]) || [])
-    setActiveConsults(consultsRes.count || 0)
-    setLoading(false)
+      if (!res.ok) {
+        setLoadError(
+          res.status === 403
+            ? body.error || "Admin access denied. Set role = admin in Supabase."
+            : body.error || "Could not load admin data. Please try again.",
+        )
+        return
+      }
+
+      setUsers(body.users || [])
+      setDoctors(body.doctors || [])
+      setActiveConsults(body.activeConsults || 0)
+    } catch (err) {
+      console.error("Admin load failed:", err)
+      setLoadError("Connection timed out. Check Supabase settings and tap Retry.")
+    } finally {
+      setLoading(false)
+    }
   }
 
   const farmers = useMemo(() => users.filter((u) => u.role === "farmer"), [users])
@@ -125,8 +137,8 @@ export function AdminDashboard({ user, profile }: AdminDashboardProps) {
   }, [doctorFilter, doctorSearch, doctors])
 
   const toggleDoctorVerify = async (doctor: DoctorWithProfile) => {
-    const supabase = createClient()
     const currentlyVerified = Boolean(doctor.doctor_profiles?.[0]?.verified)
+    const supabase = createClient()
     await supabase
       .from("doctor_profiles")
       .update({ verified: !currentlyVerified })
@@ -135,34 +147,33 @@ export function AdminDashboard({ user, profile }: AdminDashboardProps) {
   }
 
   const toggleDoctorSuspend = async (doctor: DoctorWithProfile) => {
-    const supabase = createClient()
     const current = Boolean(doctor.doctor_profiles?.[0]?.suspended)
+    const supabase = createClient()
     await supabase.from("doctor_profiles").update({ suspended: !current }).eq("user_id", doctor.id)
     loadAdminData()
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-white">
-      <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <img src="/murgh-mascot.png" alt="Murgh Bot" className="h-8 w-8 object-contain" />
-        </div>
-        <div className="flex items-center gap-3">
-          <button className="rounded-full bg-primary/10 px-3 py-1.5 text-xs font-bold text-primary">
-            ADMIN
-          </button>
-          <button className="relative" aria-label="Notifications">
-            <Bell className="h-6 w-6 text-foreground" />
-            <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-white">
-              2
-            </span>
-          </button>
-        </div>
-      </div>
+      <Header role="ADMIN" notificationCount={2} />
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
         {loading ? (
-          <p className="px-4 py-10 text-center text-sm text-muted-foreground">Loading admin panel...</p>
+          <div className="flex flex-col items-center gap-3 px-4 py-10">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            <p className="text-sm text-muted-foreground">Loading admin panel...</p>
+          </div>
+        ) : loadError ? (
+          <div className="px-4 py-10 text-center">
+            <p className="text-sm text-red-600">{loadError}</p>
+            <button
+              type="button"
+              onClick={loadAdminData}
+              className="mt-3 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
+            >
+              Retry
+            </button>
+          </div>
         ) : (
           <>
             {activeTab === "dashboard" && (
@@ -243,8 +254,8 @@ function DashboardTab({
 }) {
   return (
     <div className="px-4 pb-4 pt-4">
-      <h1 className="text-4xl font-extrabold tracking-tight text-foreground">Admin Panel</h1>
-      <p className="mt-1 text-lg text-muted-foreground">Welcome, {adminName}</p>
+      <h1 className="text-2xl font-bold text-foreground">Admin Panel</h1>
+      <p className="mt-1 text-sm text-muted-foreground">Welcome, {adminName}</p>
 
       <div className="mt-5 grid grid-cols-2 gap-3">
         <SummaryCard icon={<Users className="h-5 w-5 text-rose-600" />} label="Total Users" value={`${totalFarmers} Farmers`} />
@@ -253,7 +264,7 @@ function DashboardTab({
         <SummaryCard icon={<DollarSign className="h-5 w-5 text-blue-600" />} label="Platform Rev" value="Rs. 75" valueClass="text-primary" />
       </div>
 
-      <h3 className="mt-6 text-xl font-bold text-foreground">Quick Administration Links</h3>
+      <h3 className="mt-6 text-base font-bold text-foreground">Quick Administration Links</h3>
       <div className="mt-3 grid grid-cols-3 gap-3">
         {[
           { label: "Users", icon: Users },
@@ -292,8 +303,8 @@ function UsersTab({
 
   return (
     <div className="px-4 pb-4 pt-4">
-      <h1 className="text-4xl font-extrabold tracking-tight text-foreground">Manage Users</h1>
-      <p className="mt-1 text-lg text-muted-foreground">Review and control farmer accounts</p>
+      <h1 className="text-2xl font-bold text-foreground">Manage Users</h1>
+      <p className="mt-1 text-sm text-muted-foreground">Review and control farmer accounts</p>
 
       <div className="mt-4 grid grid-cols-2 gap-3">
         <SummaryBadge title="TOTAL FARMERS" value={String(users.length)} />
@@ -334,9 +345,9 @@ function UsersTab({
             return (
               <div key={u.id} className="rounded-2xl border border-border bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-lg font-bold text-foreground">{u.full_name || "Unnamed Farmer"}</p>
-                    <p className="text-sm text-muted-foreground">{u.email || "-"}</p>
+                  <div className="min-w-0">
+                    <p className="truncate text-base font-bold text-foreground">{u.full_name || "Unnamed Farmer"}</p>
+                    <p className="truncate text-sm text-muted-foreground">{u.email || "-"}</p>
                   </div>
                   <span className={cn("rounded px-2 py-1 text-xs font-bold", badge.cls)}>{badge.text}</span>
                 </div>
@@ -377,8 +388,8 @@ function DoctorsTab({
 }) {
   return (
     <div className="px-4 pb-4 pt-4">
-      <h1 className="text-4xl font-extrabold tracking-tight text-foreground">Manage Doctors</h1>
-      <p className="mt-1 text-lg text-muted-foreground">Approve and verify expert specialists</p>
+      <h1 className="text-2xl font-bold text-foreground">Manage Doctors</h1>
+      <p className="mt-1 text-sm text-muted-foreground">Approve and verify expert specialists</p>
 
       <div className="mt-4 grid grid-cols-3 gap-2">
         <SummaryBadge title="TOTAL DOCTORS" value={`${totalDoctors} Experts`} compact />
@@ -392,7 +403,7 @@ function DoctorsTab({
           value={doctorSearch}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="Search specialties or doctor names..."
-          className="w-full rounded-2xl border border-border bg-white py-3 pl-10 pr-4 text-base outline-none focus:border-primary"
+          className="w-full rounded-2xl border border-border bg-white py-2.5 pl-10 pr-4 text-sm outline-none focus:border-primary"
         />
       </div>
 
@@ -431,31 +442,31 @@ function DoctorsTab({
               <div key={d.id} className="rounded-2xl border border-border bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="truncate text-2xl font-bold text-foreground">{d.full_name || "Unnamed Doctor"}</p>
-                    <p className="text-lg text-muted-foreground">
-                      {dp?.qualification || "Poultry Specialist"} ({Math.floor(Math.random() * 8) + 4} Yrs)
+                    <p className="truncate text-lg font-bold text-foreground">{d.full_name || "Unnamed Doctor"}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {dp?.qualification || "Poultry Specialist"}
                     </p>
                   </div>
-                  <span className={cn("rounded px-2 py-1 text-xs font-bold", statusClass)}>{statusText}</span>
+                  <span className={cn("shrink-0 rounded px-2 py-1 text-xs font-bold", statusClass)}>{statusText}</span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 rounded-2xl border border-border bg-muted/30 p-3">
-                  <div>
-                    <p className="text-sm text-muted-foreground">Fee</p>
-                    <p className="text-2xl font-bold text-primary">Rs. {dp?.consultation_fee || 500}</p>
+                <div className="mt-3 grid grid-cols-3 gap-2 rounded-2xl border border-border bg-muted/30 p-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-muted-foreground">Fee</p>
+                    <p className="truncate text-base font-bold text-primary">Rs. {dp?.consultation_fee || 500}</p>
                   </div>
-                  <div>
-                    <p className="text-sm text-muted-foreground">Rating</p>
-                    <p className="text-2xl font-bold text-foreground">⭐ 4.{Math.floor(Math.random() * 9)}</p>
+                  <div className="min-w-0">
+                    <p className="text-xs text-muted-foreground">Rating</p>
+                    <p className="truncate text-base font-bold text-foreground">⭐ 4.5</p>
                   </div>
-                  <div>
-                    <p className="text-sm text-muted-foreground">Location</p>
-                    <p className="text-2xl font-bold text-foreground">{dp?.city || "Gujranwala"}</p>
+                  <div className="min-w-0">
+                    <p className="text-xs text-muted-foreground">Location</p>
+                    <p className="truncate text-base font-bold text-foreground">{dp?.city || "Gujranwala"}</p>
                   </div>
                 </div>
 
                 <div className="mt-3 flex items-center justify-between gap-3">
-                  <button type="button" className="text-lg font-bold text-primary">
+                  <button type="button" className="text-sm font-bold text-primary">
                     View profile details
                   </button>
                   <div className="flex gap-2">
@@ -495,8 +506,8 @@ function IntegrationsTab() {
   return (
     <div className="pb-4 pt-4">
       <div className="px-4">
-        <h1 className="text-4xl font-extrabold tracking-tight text-foreground">Settings & Tools</h1>
-        <p className="mt-1 text-lg text-muted-foreground">Control API keys and knowledge engines</p>
+        <h1 className="text-2xl font-bold text-foreground">Settings & Tools</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Control API keys and knowledge engines</p>
       </div>
 
       <div className="mt-4 flex border-b border-border">
@@ -504,7 +515,7 @@ function IntegrationsTab() {
           type="button"
           onClick={() => setInnerTab("api")}
           className={cn(
-            "flex-1 border-b-2 py-3 text-lg font-bold",
+            "flex-1 border-b-2 py-3 text-sm font-bold",
             innerTab === "api" ? "border-primary text-primary" : "border-transparent text-muted-foreground",
           )}
         >
@@ -514,7 +525,7 @@ function IntegrationsTab() {
           type="button"
           onClick={() => setInnerTab("knowledge")}
           className={cn(
-            "flex-1 border-b-2 py-3 text-lg font-bold",
+            "flex-1 border-b-2 py-3 text-sm font-bold",
             innerTab === "knowledge" ? "border-primary text-primary" : "border-transparent text-muted-foreground",
           )}
         >
@@ -525,7 +536,7 @@ function IntegrationsTab() {
       <div className="px-4 pt-4">
         {innerTab === "api" ? (
           <>
-            <p className="mb-3 text-2xl font-bold text-foreground">Service Providers</p>
+            <p className="mb-3 text-base font-bold text-foreground">Service Providers</p>
             <IntegrationCard
               icon={<Bot className="h-5 w-5 text-primary" />}
               title="OpenAI API"
@@ -576,9 +587,9 @@ function IntegrationCard({
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="rounded-xl bg-primary/10 p-2">{icon}</div>
-          <div>
-            <p className="text-2xl font-bold text-foreground">{title}</p>
-            <p className="text-sm font-semibold text-muted-foreground">{subtitle}</p>
+          <div className="min-w-0">
+            <p className="truncate text-base font-bold text-foreground">{title}</p>
+            <p className="text-xs font-semibold text-muted-foreground">{subtitle}</p>
           </div>
         </div>
         <span className="rounded-full bg-muted px-3 py-1 text-xs font-bold text-muted-foreground">
@@ -586,8 +597,8 @@ function IntegrationCard({
         </span>
       </div>
 
-      <p className="mt-3 text-lg text-muted-foreground">{description}</p>
-      <p className="mt-3 text-sm font-bold uppercase text-foreground">API Key (Override)</p>
+      <p className="mt-3 text-sm text-muted-foreground">{description}</p>
+      <p className="mt-3 text-xs font-bold uppercase text-foreground">API Key (Override)</p>
 
       <div className="mt-2 flex gap-2">
         <input
@@ -619,8 +630,8 @@ function SummaryCard({
   return (
     <div className="rounded-2xl border border-border bg-white p-3 shadow-sm">
       <div className="mb-1 inline-flex rounded-xl bg-muted p-2">{icon}</div>
-      <p className="text-sm text-muted-foreground">{label}</p>
-      <p className={cn("text-3xl font-extrabold text-foreground", valueClass)}>{value}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className={cn("text-xl font-extrabold text-foreground", valueClass)}>{value}</p>
     </div>
   )
 }
@@ -646,9 +657,9 @@ function SummaryBadge({
           : "border-border bg-white"
 
   return (
-    <div className={cn("rounded-2xl border p-3", toneClass)}>
-      <p className={cn("font-bold uppercase text-muted-foreground", compact ? "text-[10px]" : "text-xs")}>{title}</p>
-      <p className={cn("font-extrabold text-foreground", compact ? "text-2xl" : "text-3xl")}>{value}</p>
+    <div className={cn("min-w-0 rounded-2xl border p-3", toneClass)}>
+      <p className={cn("truncate font-bold uppercase text-muted-foreground", compact ? "text-[10px]" : "text-xs")}>{title}</p>
+      <p className={cn("truncate font-extrabold text-foreground", compact ? "text-base" : "text-xl")}>{value}</p>
     </div>
   )
 }
@@ -667,7 +678,7 @@ function FilterChip({
       type="button"
       onClick={onClick}
       className={cn(
-        "whitespace-nowrap rounded-full px-4 py-2 text-sm font-bold",
+        "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold",
         active ? "bg-primary text-white" : "bg-muted text-muted-foreground",
       )}
     >

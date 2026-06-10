@@ -1,11 +1,11 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import { Calendar, ChevronRight, Plus, MessageCircle } from "lucide-react"
 import { Header } from "./header"
 import { ConsultationChat } from "./consultation-chat"
 import { cn } from "@/lib/utils"
-import { createClient } from "@/lib/supabase/client"
+import { withQueryTimeout } from "@/lib/fetch-with-timeout"
 
 interface ConsultsPageProps {
   user?: { id: string; full_name?: string } | null
@@ -68,36 +68,49 @@ export function ConsultsPage({ user, profile, onChatOpenChange }: ConsultsPagePr
   const [consultations, setConsultations] = useState<any[]>([])
   const [selectedConsult, setSelectedConsult] = useState<any>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const farmName = profile?.farm_name || "Al-Noor Poultry Farm"
 
-  useEffect(() => {
-    loadConsultations()
-  }, [user])
-
-  useEffect(() => {
-    onChatOpenChange?.(!!selectedConsult)
-  }, [selectedConsult, onChatOpenChange])
-
-  const loadConsultations = async () => {
+  const loadConsultations = useCallback(async () => {
     if (!user) {
+      setConsultations([])
+      setLoadError(null)
       setLoading(false)
       return
     }
 
-    const supabase = createClient()
-    const { data } = await supabase
-      .from("consultations")
-      .select(`
-        *,
-        doctor:doctor_id(id, full_name, email)
-      `)
-      .eq("farmer_id", user.id)
-      .order("created_at", { ascending: false })
+    setLoading(true)
+    setLoadError(null)
 
-    setConsultations(data || [])
-    setLoading(false)
-  }
+    try {
+      const res = await withQueryTimeout(fetch("/api/consultations", { credentials: "include" }))
+      const body = (await res.json()) as { consultations?: unknown[]; error?: string }
+
+      if (!res.ok) {
+        console.error("Consultations load error:", body.error)
+        setLoadError(body.error || "Could not load consultations. Please try again.")
+        setConsultations([])
+        return
+      }
+
+      setConsultations(body.consultations || [])
+    } catch (err) {
+      console.error("Consultations load failed:", err)
+      setLoadError("Connection timed out. Check your internet and tap Retry.")
+      setConsultations([])
+    } finally {
+      setLoading(false)
+    }
+  }, [user?.id])
+
+  useEffect(() => {
+    loadConsultations()
+  }, [loadConsultations])
+
+  useEffect(() => {
+    onChatOpenChange?.(!!selectedConsult)
+  }, [selectedConsult, onChatOpenChange])
 
   const activeCases = consultations.filter((c) =>
     ["pending", "accepted", "replied"].includes(c.status),
@@ -165,7 +178,21 @@ export function ConsultsPage({ user, profile, onChatOpenChange }: ConsultsPagePr
 
         <div className="mt-4 space-y-4 px-4">
           {loading ? (
-            <div className="py-12 text-center text-muted-foreground">Loading...</div>
+            <div className="flex flex-col items-center gap-3 py-12">
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+              <p className="text-sm text-muted-foreground">Loading consultations...</p>
+            </div>
+          ) : loadError ? (
+            <div className="py-12 text-center">
+              <p className="text-sm text-red-600">{loadError}</p>
+              <button
+                type="button"
+                onClick={loadConsultations}
+                className="mt-3 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
+              >
+                Retry
+              </button>
+            </div>
           ) : currentCases.length === 0 ? (
             <div className="py-12 text-center">
               <MessageCircle className="mx-auto mb-3 h-12 w-12 text-muted-foreground opacity-50" />

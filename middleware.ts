@@ -6,7 +6,6 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Only run Supabase session refresh on auth routes.
-  // Running on every page caused 2-3s delays on repeat visits in normal browser windows.
-  matcher: ['/auth/:path*'],
+  // Refresh session on auth + API routes (server data fetches need valid cookies).
+  matcher: ['/auth/:path*', '/api/:path*'],
 }

@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import { PanelContext, type Panel } from "./panel-context"
 import { MobileShell } from "./mobile-shell"
 import { AppHomePage } from "./app-home-page"
 import { DoctorsPage } from "./doctors-page"
@@ -11,16 +12,13 @@ import { VoiceListeningScreen, type VoiceLanguage } from "./voice-listening-scre
 import { requestMicrophoneAccess } from "@/lib/voice-chat"
 import { AdminDashboard } from "./admin-dashboard"
 import { DoctorPanel } from "./doctor/doctor-panel"
-import { cn } from "@/lib/utils"
 
 interface MobileAppProps {
   user: any
   profile: any
 }
 
-type Panel = "user" | "doc" | "admin"
-
-function getDefaultPanel(role?: string): Panel {
+function getPanelForRole(role?: string): Panel {
   if (role === "doctor") return "doc"
   if (role === "admin") return "admin"
   return "user"
@@ -32,11 +30,11 @@ export function MobileApp({ user, profile }: MobileAppProps) {
   const [showVoiceSession, setShowVoiceSession] = useState(false)
   const [voiceInitialMessage, setVoiceInitialMessage] = useState<string | null>(null)
   const [voiceLanguage, setVoiceLanguage] = useState<VoiceLanguage>("ur")
-  const [panel, setPanel] = useState<Panel>(() => getDefaultPanel(profile?.role))
   const [consultChatOpen, setConsultChatOpen] = useState(false)
+  const [panel, setPanel] = useState<Panel>(() => getPanelForRole(profile?.role))
 
   useEffect(() => {
-    setPanel(getDefaultPanel(profile?.role))
+    setPanel(getPanelForRole(profile?.role))
   }, [profile?.role])
 
   const handleOpenChat = () => {
@@ -130,51 +128,24 @@ export function MobileApp({ user, profile }: MobileAppProps) {
   }
 
   return (
-    <main className="flex min-h-screen flex-col items-center bg-[#0f1117] px-4 py-6">
-      {/* Testing Simulator Bar */}
-      <div className="mb-4 flex w-full max-w-[430px] items-center justify-between rounded-2xl bg-[#1c1f2a] px-4 py-3">
-        <div>
-          <p className="text-[11px] text-gray-400">Testing Simulator</p>
-          <p className="text-sm font-bold text-white">
-            {panel === "user" ? "User Panel Active" : panel === "doc" ? "Doctor Panel Active" : "Admin Panel Active"}
-          </p>
-        </div>
-        <div className="flex items-center gap-1 rounded-lg bg-[#0f1117] p-1">
-          {[
-            { key: "user", label: "User" },
-            { key: "doc", label: "Doc" },
-            { key: "admin", label: "Admin" },
-          ].map((p) => (
-            <button
-              key={p.key}
-              onClick={() => setPanel(p.key as Panel)}
-              className={cn(
-                "rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
-                panel === p.key ? "bg-primary text-primary-foreground" : "text-gray-400 hover:text-white",
-              )}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Panel content */}
-      {panel === "admin" ? (
-        <MobileShell activeTab={activeTab} onTabChange={setActiveTab} hideNav>
-          <AdminDashboard user={user} profile={profile} />
-        </MobileShell>
-      ) : panel === "doc" ? (
-        <DoctorPanel user={user} profile={profile} />
-      ) : (
-        <MobileShell
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          hideNav={showChat || showVoiceSession || consultChatOpen}
-        >
-          {renderContent()}
-        </MobileShell>
-      )}
-    </main>
+    <PanelContext.Provider value={{ panel, setPanel }}>
+      <main className="flex h-dvh flex-col items-center overflow-hidden bg-background">
+        {panel === "admin" ? (
+          <MobileShell activeTab={activeTab} onTabChange={setActiveTab} hideNav>
+            <AdminDashboard user={user} profile={profile} />
+          </MobileShell>
+        ) : panel === "doc" ? (
+          <DoctorPanel user={user} profile={profile} />
+        ) : (
+          <MobileShell
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            hideNav={showChat || showVoiceSession || consultChatOpen}
+          >
+            {renderContent()}
+          </MobileShell>
+        )}
+      </main>
+    </PanelContext.Provider>
   )
 }
