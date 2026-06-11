@@ -26,6 +26,19 @@ interface DoctorsPageProps {
 
 const mockDoctors: Doctor[] = [
   {
+    id: "mahtab-saeed",
+    name: "Dr. Mahtab Saeed",
+    specialty: "Poultry Specialist",
+    location: "Pakistan",
+    rating: 5.0,
+    experience: "10+",
+    fee: 500,
+    verified: true,
+    featured: true,
+    image: "MS",
+    whatsapp: "923054196380",
+  },
+  {
     id: "1",
     name: "Dr. Usman Ahmed",
     specialty: "Poultry Specialist",
@@ -34,7 +47,6 @@ const mockDoctors: Doctor[] = [
     experience: "10+",
     fee: 500,
     verified: true,
-    featured: true,
     image: "UA",
     whatsapp: "923001234567",
   },
